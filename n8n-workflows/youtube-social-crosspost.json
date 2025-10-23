@@ -1,0 +1,339 @@
+{
+  "name": "YouTube ▶ Social Cross-Post (FB + IG + X, Shorts→IG Reels/TikTok)",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC"
+  },
+  "nodes": [
+    {
+      "parameters": {
+        "channelId": "__YOUR_YOUTUBE_CHANNEL_ID__",
+        "event": "newVideoInChannel",
+        "pollingInterval": 300,
+        "resolveData": true
+      },
+      "id": "YouTubeTrigger",
+      "name": "YouTube Trigger",
+      "type": "n8n-nodes-base.youtubeTrigger",
+      "typeVersion": 1,
+      "position": [
+        -600,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "keepOnlySet": false,
+        "values": {
+          "string": [
+            {
+              "name": "videoId",
+              "value": "={{$json.videoId || $json.id || $json?.resourceId?.videoId || $json?.snippet?.resourceId?.videoId}}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "SetVideoId",
+      "name": "Set Video ID",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 2,
+      "position": [
+        -380,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "resource": "video",
+        "videoId": "={{$json.videoId}}",
+        "additionalFields": {
+          "part": [
+            "snippet",
+            "contentDetails"
+          ]
+        }
+      },
+      "id": "YouTubeGetVideo",
+      "name": "YouTube: Get Video Details",
+      "type": "n8n-nodes-base.youtube",
+      "typeVersion": 2,
+      "position": [
+        -140,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "language": "JavaScript",
+        "jsCode": "const item = $json;\n\nfunction stripUrls(text) {\n  return (text || '').replace(/https?:\\/\\/\\S+/g, '').replace(/www\\.\\S+/g, '');\n}\n\nfunction normalizeWhitespace(text) {\n  return (text || '').replace(/\\s+/g, ' ').replace(/\\s+$/m, '').trim();\n}\n\nfunction truncate(text, max) {\n  if (!text) return '';\n  if (text.length <= max) return text;\n  return text.slice(0, Math.max(0, max - 1)).trim() + '…';\n}\n\nfunction parseISODurationToSeconds(iso) {\n  if (!iso || typeof iso !== 'string') return 0;\n  const m = iso.match(/PT(?:(\\d+)H)?(?:(\\d+)M)?(?:(\\d+)S)?/);\n  if (!m) return 0;\n  const h = parseInt(m[1] || '0', 10);\n  const mn = parseInt(m[2] || '0', 10);\n  const s = parseInt(m[3] || '0', 10);\n  return h * 3600 + mn * 60 + s;\n}\n\nconst snippet = item.snippet || {};\nconst details = item.contentDetails || {};\nconst title = snippet.title || item.title || '';\nconst descriptionRaw = snippet.description || item.description || '';\nconst descriptionClean = normalizeWhitespace(stripUrls(descriptionRaw));\n\nconst videoId = item.videoId || item.id;\nconst videoUrl = `https://youtu.be/${videoId}`;\n\nconst thumbs = snippet.thumbnails || {};\nconst thumbnailUrl = (thumbs.maxres && thumbs.maxres.url) || (thumbs.high && thumbs.high.url) || (thumbs.medium && thumbs.medium.url) || (thumbs.default && thumbs.default.url) || '';
+\nconst baseSummary = truncate(descriptionClean, 220);\n\nconst fbMessage = `${title}\n\n${baseSummary}\n\n${videoUrl}`;\n\nconst instaCaption = `${title}\n\n${baseSummary}\n\nWatch here: ${videoUrl}`;\n\nconst twitterMax = 280;\nconst textBase = `${title} — ${baseSummary}`;\nconst available = twitterMax - (videoUrl.length + 1);\nconst twitterText = truncate(textBase, Math.max(0, available)) + ' ' + videoUrl;\n\nconst seconds = parseISODurationToSeconds(details.duration || '');\nconst isShort = seconds > 0 && seconds <= 60;\n\nreturn [{ json: {\n  videoId,\n  videoUrl,\n  title,\n  description: descriptionRaw,\n  summary: baseSummary,\n  thumbnailUrl,\n  durationSeconds: seconds,\n  isShort,\n  facebookMessage: fbMessage,\n  instagramCaption: instaCaption,\n  twitterText,\n  reelVideoUrl: null // Set this to a publicly accessible MP4 URL if available\n}}];"
+      },
+      "id": "ComposePosts",
+      "name": "Compose Posts + Detect Short",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        120,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{$json.isShort}}"
+            }
+          ]
+        }
+      },
+      "id": "IfShort",
+      "name": "IF Short?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        400,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{`https://graph.facebook.com/v20.0/${$env.FACEBOOK_PAGE_ID}/feed?message=${encodeURIComponent($json.facebookMessage)}&link=${encodeURIComponent($json.videoUrl)}&access_token=${$env.FACEBOOK_PAGE_TOKEN}`}}"
+      },
+      "id": "FacebookPost",
+      "name": "Facebook: Create Page Post",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        400,
+        -260
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.twitter.com/2/tweets",
+        "sendBody": true,
+        "jsonParameters": true,
+        "bodyParametersJson": "={{ { text: $json.twitterText } }}",
+        "options": {
+          "headerParametersUi": {
+            "parameter": [
+              {
+                "name": "Authorization",
+                "value": "={{`Bearer ${$env.TWITTER_BEARER_TOKEN}`}}"
+              },
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          }
+        }
+      },
+      "id": "TwitterPost",
+      "name": "X/Twitter: Tweet",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        400,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{`https://graph.facebook.com/v20.0/${$env.IG_USER_ID}/media?image_url=${encodeURIComponent($json.thumbnailUrl)}&caption=${encodeURIComponent($json.instagramCaption)}&access_token=${$env.IG_ACCESS_TOKEN}`}}"
+      },
+      "id": "IGCreateMedia",
+      "name": "Instagram: Create Photo Media",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        400,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{`https://graph.facebook.com/v20.0/${$env.IG_USER_ID}/media_publish?creation_id=${$json.id}&access_token=${$env.IG_ACCESS_TOKEN}`}}"
+      },
+      "id": "IGPublishMedia",
+      "name": "Instagram: Publish Photo",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        640,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{`https://graph.facebook.com/v20.0/${$env.IG_USER_ID}/media?media_type=REELS&video_url=${encodeURIComponent($json.reelVideoUrl || '')}&caption=${encodeURIComponent($json.instagramCaption)}&access_token=${$env.IG_ACCESS_TOKEN}`}}"
+      },
+      "id": "IGCreateReel",
+      "name": "Instagram: Create Reel (disabled until video_url set)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        640,
+        -20
+      ],
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{`https://graph.facebook.com/v20.0/${$env.IG_USER_ID}/media_publish?creation_id=${$json.id}&access_token=${$env.IG_ACCESS_TOKEN}`}}"
+      },
+      "id": "IGPublishReel",
+      "name": "Instagram: Publish Reel",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        880,
+        -20
+      ],
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://open.tiktokapis.com/v2/post/publish/video/placeholder",
+        "sendBody": true,
+        "jsonParameters": true,
+        "bodyParametersJson": "={{ { description: $json.instagramCaption, video_url: $json.reelVideoUrl } }}",
+        "options": {
+          "headerParametersUi": {
+            "parameter": [
+              {
+                "name": "Authorization",
+                "value": "={{`Bearer ${$env.TIKTOK_ACCESS_TOKEN}`}}"
+              },
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          }
+        }
+      },
+      "id": "TikTokPost",
+      "name": "TikTok: Upload (disabled, set real endpoint)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        880,
+        100
+      ],
+      "disabled": true
+    }
+  ],
+  "connections": {
+    "YouTube Trigger": {
+      "main": [
+        [
+          {
+            "node": "Set Video ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set Video ID": {
+      "main": [
+        [
+          {
+            "node": "YouTube: Get Video Details",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "YouTube: Get Video Details": {
+      "main": [
+        [
+          {
+            "node": "Compose Posts + Detect Short",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compose Posts + Detect Short": {
+      "main": [
+        [
+          {
+            "node": "Facebook: Create Page Post",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Instagram: Create Photo Media",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "X/Twitter: Tweet",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "IF Short?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Instagram: Create Photo Media": {
+      "main": [
+        [
+          {
+            "node": "Instagram: Publish Photo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Short?": {
+      "main": [
+        [
+          {
+            "node": "Instagram: Create Reel (disabled until video_url set)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "TikTok: Upload (disabled, set real endpoint)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Instagram: Create Reel (disabled until video_url set)": {
+      "main": [
+        [
+          {
+            "node": "Instagram: Publish Reel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {}
+}
